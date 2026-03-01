@@ -18,142 +18,145 @@ import { LEVELS, TIER_COLORS_MAP } from "@/constants/levels";
 import { useGame } from "@/context/GameContext";
 import { RewardedAdModal } from "@/components/RewardedAd";
 
-const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
+const { width: SCREEN_W } = Dimensions.get("window");
+const GRID_SIZE = 3;
+const GRID_PADDING = 24;
+const TILE_GAP = 10;
+const GRID_W = Math.min(SCREEN_W - GRID_PADDING * 2, 360);
+const TILE_SIZE = (GRID_W - TILE_GAP * (GRID_SIZE - 1)) / GRID_SIZE;
 
-type GamePhase =
-  | "waiting"
-  | "countdown"
-  | "ready"
-  | "active"
-  | "result"
-  | "early"
-  | "adprompt";
+type GamePhase = "idle" | "waiting" | "active" | "result" | "early" | "wrongtile";
 
 export default function GameScreen() {
   const { levelId } = useLocalSearchParams<{ levelId: string }>();
   const id = parseInt(levelId ?? "1", 10);
   const level = LEVELS[id - 1] ?? LEVELS[0];
   const insets = useSafeAreaInsets();
-  const { submitScore } = useGame();
+  const { submitScore, getLevelBest } = useGame();
 
-  const [phase, setPhase] = useState<GamePhase>("waiting");
+  const [phase, setPhase] = useState<GamePhase>("idle");
+  const [activeTile, setActiveTile] = useState<number | null>(null);
   const [reactionTime, setReactionTime] = useState<number | null>(null);
-  const [bgColor, setBgColor] = useState(COLORS.bgCard);
+  const [displayMs, setDisplayMs] = useState(0);
   const [adVisible, setAdVisible] = useState(false);
   const [attemptsLeft, setAttemptsLeft] = useState(3);
-  const [isNewBest, setIsNewBest] = useState(false);
-  const [countdown, setCountdown] = useState(3);
+  const [roundScore, setRoundScore] = useState<number | null>(null);
 
-  const tapStartRef = useRef<number>(0);
+  const activatedAtRef = useRef<number>(0);
   const waitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const resultAnim = useRef(new Animated.Value(0)).current;
-  const bgAnim = useRef(new Animated.Value(0)).current;
+  const tileAnims = useRef(
+    Array.from({ length: GRID_SIZE * GRID_SIZE }, () => new Animated.Value(1))
+  ).current;
 
-  const tierColor = TIER_COLORS_MAP[level.tier];
+  const timerScale = useRef(new Animated.Value(1)).current;
+  const resultSlide = useRef(new Animated.Value(60)).current;
+  const resultOpacity = useRef(new Animated.Value(0)).current;
+
+  const topPad = Platform.OS === "web" ? 67 : insets.top;
+  const bottomPad = Platform.OS === "web" ? 34 : Math.max(insets.bottom, 16);
 
   useEffect(() => {
     return () => {
       clearTimeout(waitTimerRef.current!);
-      clearInterval(countdownRef.current!);
+      clearInterval(timerIntervalRef.current!);
     };
   }, []);
 
-  function startCountdown() {
-    setPhase("countdown");
-    setCountdown(3);
-    setBgColor(COLORS.bg);
+  function startRound() {
+    setPhase("waiting");
+    setActiveTile(null);
+    setReactionTime(null);
+    setDisplayMs(0);
+    resultSlide.setValue(60);
+    resultOpacity.setValue(0);
 
-    let count = 3;
-    countdownRef.current = setInterval(() => {
-      count -= 1;
-      setCountdown(count);
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      if (count <= 0) {
-        clearInterval(countdownRef.current!);
-        beginWaitPhase();
-      }
-    }, 800);
-  }
-
-  function beginWaitPhase() {
-    setPhase("ready");
-    setBgColor(COLORS.bg);
-
-    const wait =
-      level.minWait + Math.random() * (level.maxWait - level.minWait);
-
+    const wait = level.minWait + Math.random() * (level.maxWait - level.minWait);
     waitTimerRef.current = setTimeout(() => {
-      activateTarget();
+      flashTile();
     }, wait);
   }
 
-  function activateTarget() {
-    const colors = level.colors;
-    const color = colors[Math.floor(Math.random() * colors.length)];
-    setBgColor(color);
+  function flashTile() {
+    const tile = Math.floor(Math.random() * GRID_SIZE * GRID_SIZE);
+    setActiveTile(tile);
     setPhase("active");
-    tapStartRef.current = Date.now();
-
-    Animated.sequence([
-      Animated.timing(pulseAnim, { toValue: 1.05, duration: 100, useNativeDriver: true }),
-      Animated.timing(pulseAnim, { toValue: 1, duration: 100, useNativeDriver: true }),
-    ]).start();
+    activatedAtRef.current = Date.now();
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+
+    Animated.sequence([
+      Animated.timing(tileAnims[tile], { toValue: 1.06, duration: 80, useNativeDriver: true }),
+      Animated.timing(tileAnims[tile], { toValue: 1, duration: 80, useNativeDriver: true }),
+    ]).start();
+
+    timerIntervalRef.current = setInterval(() => {
+      setDisplayMs(Date.now() - activatedAtRef.current);
+    }, 16);
   }
 
-  async function handleScreenTap() {
-    if (phase === "waiting") {
-      startCountdown();
+  async function handleTileTap(index: number) {
+    if (phase === "idle") {
+      startRound();
       return;
     }
 
-    if (phase === "countdown" || phase === "ready") {
+    if (phase === "waiting") {
       clearTimeout(waitTimerRef.current!);
-      clearInterval(countdownRef.current!);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      setPhase("early");
-      setBgColor(COLORS.red);
       const remaining = attemptsLeft - 1;
       setAttemptsLeft(remaining);
+      setPhase("early");
       return;
     }
 
     if (phase === "active") {
-      const reaction = Date.now() - tapStartRef.current;
-      setReactionTime(reaction);
+      clearInterval(timerIntervalRef.current!);
+      const reaction = Date.now() - activatedAtRef.current;
 
-      const isFail = reaction > level.reactionLimit;
-
-      Animated.spring(resultAnim, {
-        toValue: 1,
-        friction: 4,
-        tension: 80,
-        useNativeDriver: true,
-      }).start();
-
-      if (isFail) {
-        setBgColor(COLORS.red);
+      if (index !== activeTile) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        setPhase("result");
-      } else {
-        setBgColor(COLORS.green);
+        setReactionTime(reaction);
+        setDisplayMs(reaction);
+        setPhase("wrongtile");
+        animateResult();
+        return;
+      }
+
+      setReactionTime(reaction);
+      setDisplayMs(reaction);
+      const isPassed = reaction <= level.reactionLimit;
+
+      if (isPassed) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        setPhase("result");
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
+
+      setPhase("result");
+      animateResult();
+
+      if (isPassed) {
         await submitScore(level.id, reaction);
       }
     }
   }
 
+  function animateResult() {
+    Animated.parallel([
+      Animated.spring(resultSlide, { toValue: 0, friction: 6, tension: 80, useNativeDriver: true }),
+      Animated.timing(resultOpacity, { toValue: 1, duration: 250, useNativeDriver: true }),
+    ]).start();
+  }
+
   function handleRetry() {
-    resultAnim.setValue(0);
+    setPhase("idle");
+    setActiveTile(null);
     setReactionTime(null);
-    setIsNewBest(false);
-    setPhase("waiting");
-    setBgColor(COLORS.bgCard);
+    setDisplayMs(0);
+    resultSlide.setValue(60);
+    resultOpacity.setValue(0);
   }
 
   function handleAdContinue() {
@@ -167,187 +170,239 @@ export default function GameScreen() {
     handleRetry();
   }
 
-  function handleRetryFromAd() {
-    setAdVisible(false);
-    setAttemptsLeft(Math.max(attemptsLeft, 1));
-    handleRetry();
-  }
+  const isPassed = reactionTime !== null && reactionTime <= level.reactionLimit;
+  const tierColor = TIER_COLORS_MAP[level.tier];
+  const bestTime = getLevelBest(level.id);
 
-  function handleShowAd() {
-    setAdVisible(true);
-  }
-
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPad = Platform.OS === "web" ? 34 : Math.max(insets.bottom, 16);
-
-  const isTappable = ["waiting", "countdown", "ready", "active"].includes(phase);
+  const timerDisplay = formatTime(displayMs);
+  const isTimerRunning = phase === "active";
 
   return (
     <>
-      <Pressable
-        style={[styles.container, { backgroundColor: bgColor }]}
-        onPress={isTappable ? handleScreenTap : undefined}
-      >
-        <View style={[styles.topBar, { paddingTop: topPad + 8 }]}>
-          <Pressable
-            onPress={() => router.back()}
-            style={styles.backBtn}
-            hitSlop={16}
-          >
-            <Ionicons name="chevron-back" size={24} color="rgba(255,255,255,0.6)" />
+      <View style={[styles.container, { paddingTop: topPad, paddingBottom: bottomPad }]}>
+        <View style={styles.topBar}>
+          <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={12}>
+            <Ionicons name="chevron-back" size={24} color="rgba(255,255,255,0.5)" />
           </Pressable>
-          <View style={styles.levelBadge}>
-            <Text style={[styles.levelTier, { color: tierColor }]}>{level.tier}</Text>
-            <Text style={styles.levelNum}>Level {level.id}</Text>
+          <View style={styles.levelInfo}>
+            <Text style={[styles.tierLabel, { color: tierColor }]}>{level.tier.toUpperCase()}</Text>
+            <Text style={styles.levelName}>{level.name}</Text>
           </View>
           <View style={styles.limitBadge}>
             <Text style={styles.limitText}>&lt;{level.reactionLimit}ms</Text>
           </View>
         </View>
 
-        <View style={styles.centerContent}>
-          {phase === "waiting" && <WaitingPhase levelName={level.name} tierColor={tierColor} />}
-          {phase === "countdown" && <CountdownPhase count={countdown} />}
-          {phase === "ready" && <ReadyPhase />}
-          {phase === "active" && <ActivePhase color={bgColor} />}
-          {phase === "early" && (
-            <EarlyPhase
-              attemptsLeft={attemptsLeft}
-              onRetry={handleRetry}
-              onShowAd={handleShowAd}
-            />
-          )}
-          {phase === "result" && reactionTime !== null && (
-            <ResultPhase
-              reactionTime={reactionTime}
-              limit={level.reactionLimit}
-              levelId={level.id}
-              tierColor={tierColor}
-              anim={resultAnim}
-              onRetry={handleRetry}
-              onNextLevel={() =>
-                router.replace({
-                  pathname: "/game",
-                  params: { levelId: Math.min(level.id + 1, 100) },
-                })
-              }
-              onMenu={() => router.replace("/")}
-            />
+        <View style={styles.timerArea}>
+          <View style={[styles.timerPill, isTimerRunning && { borderColor: tierColor + "88" }]}>
+            <Text style={[styles.timerText, isTimerRunning && { color: tierColor }]}>
+              {timerDisplay}
+            </Text>
+          </View>
+          {bestTime && (
+            <Text style={styles.bestTimeText}>Best: {bestTime}ms</Text>
           )}
         </View>
 
-        {(phase === "ready" || phase === "waiting" || phase === "countdown") && (
-          <View style={[styles.attemptsRow, { paddingBottom: bottomPad + 8 }]}>
-            {Array.from({ length: 3 }).map((_, i) => (
-              <View
-                key={i}
-                style={[
-                  styles.attemptDot,
-                  i < attemptsLeft && { backgroundColor: tierColor },
-                ]}
+        <View style={styles.gridArea}>
+          <View style={styles.grid}>
+            {Array.from({ length: GRID_SIZE * GRID_SIZE }).map((_, index) => (
+              <TileCell
+                key={index}
+                index={index}
+                isActive={activeTile === index}
+                phase={phase}
+                tileColor={level.tileColor}
+                glowColor={level.glowColor}
+                anim={tileAnims[index]}
+                onPress={() => handleTileTap(index)}
               />
             ))}
           </View>
-        )}
-      </Pressable>
+        </View>
+
+        <View style={styles.statusArea}>
+          {phase === "idle" && (
+            <View style={styles.hintContainer}>
+              <Text style={styles.hintText}>Tap any tile to start</Text>
+            </View>
+          )}
+
+          {phase === "waiting" && (
+            <View style={styles.hintContainer}>
+              <WaitingDots />
+              <Text style={styles.hintTextWait}>Wait for it...</Text>
+            </View>
+          )}
+
+          {(phase === "result" || phase === "wrongtile") && (
+            <Animated.View
+              style={[
+                styles.resultCard,
+                { transform: [{ translateY: resultSlide }], opacity: resultOpacity },
+              ]}
+            >
+              <ResultCard
+                reactionTime={reactionTime!}
+                limit={level.reactionLimit}
+                isPassed={isPassed && phase === "result"}
+                isTooSlow={!isPassed && phase === "result"}
+                isWrongTile={phase === "wrongtile"}
+                levelId={level.id}
+                tierColor={tierColor}
+                onRetry={handleRetry}
+                onNextLevel={() =>
+                  router.replace({
+                    pathname: "/game",
+                    params: { levelId: Math.min(level.id + 1, 200) },
+                  })
+                }
+                onMenu={() => router.replace("/")}
+              />
+            </Animated.View>
+          )}
+
+          {phase === "early" && (
+            <EarlyCard
+              attemptsLeft={attemptsLeft}
+              onRetry={handleRetry}
+              onShowAd={() => setAdVisible(true)}
+            />
+          )}
+
+          {phase === "active" && (
+            <View style={styles.hintContainer}>
+              <Text style={[styles.tapNowHint, { color: tierColor }]}>TAP IT!</Text>
+            </View>
+          )}
+        </View>
+
+        <View style={styles.attemptDots}>
+          {Array.from({ length: 3 }).map((_, i) => (
+            <View
+              key={i}
+              style={[
+                styles.dot,
+                i < attemptsLeft && { backgroundColor: tierColor },
+              ]}
+            />
+          ))}
+        </View>
+      </View>
 
       <RewardedAdModal
         visible={adVisible}
         onRewarded={handleAdContinue}
         onDismissed={handleAdDismiss}
-        onRetry={handleRetryFromAd}
+        onRetry={() => {
+          setAdVisible(false);
+          setAttemptsLeft(Math.max(attemptsLeft, 1));
+          handleRetry();
+        }}
         title="Watch an ad to continue"
-        subtitle="Tapped too early? Watch a short ad to restore your attempts and keep going."
+        subtitle="Restore your attempts and keep playing!"
       />
     </>
   );
 }
 
-function WaitingPhase({ levelName, tierColor }: { levelName: string; tierColor: string }) {
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, { toValue: 1.08, duration: 900, useNativeDriver: true }),
-        Animated.timing(pulseAnim, { toValue: 1, duration: 900, useNativeDriver: true }),
-      ])
-    ).start();
-  }, []);
+function formatTime(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const centis = Math.floor((ms % 1000) / 10);
+  return `${String(s).padStart(2, "0")}:${String(centis).padStart(2, "0")}`;
+}
+
+function TileCell({
+  index,
+  isActive,
+  phase,
+  tileColor,
+  glowColor,
+  anim,
+  onPress,
+}: {
+  index: number;
+  isActive: boolean;
+  phase: GamePhase;
+  tileColor: string;
+  glowColor: string;
+  anim: Animated.Value;
+  onPress: () => void;
+}) {
+  const pressAnim = useRef(new Animated.Value(1)).current;
+
+  function handlePressIn() {
+    Animated.timing(pressAnim, { toValue: 0.93, duration: 80, useNativeDriver: true }).start();
+  }
+  function handlePressOut() {
+    Animated.spring(pressAnim, { toValue: 1, friction: 4, useNativeDriver: true }).start();
+  }
+
+  const canTap = ["idle", "waiting", "active"].includes(phase);
 
   return (
-    <View style={styles.phaseContainer}>
-      <Text style={[styles.levelNameText, { color: tierColor }]}>{levelName}</Text>
-      <Animated.View style={[styles.tapCircle, { transform: [{ scale: pulseAnim }], borderColor: tierColor + "66" }]}>
-        <Ionicons name="hand-left-outline" size={40} color="rgba(255,255,255,0.5)" />
+    <Pressable
+      onPress={canTap ? onPress : undefined}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      style={{ width: TILE_SIZE, height: TILE_SIZE }}
+    >
+      <Animated.View
+        style={[
+          styles.tile,
+          { transform: [{ scale: Animated.multiply(anim, pressAnim) }] },
+          isActive && {
+            backgroundColor: tileColor,
+            shadowColor: tileColor,
+            shadowOpacity: 0.8,
+            shadowRadius: 16,
+            shadowOffset: { width: 0, height: 0 },
+            elevation: 12,
+          },
+        ]}
+      >
+        {isActive && (
+          <View style={styles.tileRing}>
+            <View style={[styles.tileRingInner, { borderColor: "rgba(255,255,255,0.7)" }]} />
+          </View>
+        )}
       </Animated.View>
-      <Text style={styles.instructionText}>Tap to begin</Text>
-      <Text style={styles.instructionSubText}>Tap when the screen changes color</Text>
-    </View>
+    </Pressable>
   );
 }
 
-function CountdownPhase({ count }: { count: number }) {
-  const scaleAnim = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    scaleAnim.setValue(0);
-    Animated.spring(scaleAnim, {
-      toValue: 1,
-      friction: 3,
-      tension: 120,
-      useNativeDriver: true,
-    }).start();
-  }, [count]);
+function WaitingDots() {
+  const dot1 = useRef(new Animated.Value(0.3)).current;
+  const dot2 = useRef(new Animated.Value(0.3)).current;
+  const dot3 = useRef(new Animated.Value(0.3)).current;
 
-  return (
-    <View style={styles.phaseContainer}>
-      <Text style={styles.instructionText}>Get ready...</Text>
-      <Animated.Text style={[styles.countdownBig, { transform: [{ scale: scaleAnim }] }]}>
-        {count}
-      </Animated.Text>
-    </View>
-  );
-}
-
-function ReadyPhase() {
-  const fadeAnim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(fadeAnim, { toValue: 1, duration: 300, useNativeDriver: true }),
-        Animated.timing(fadeAnim, { toValue: 0.3, duration: 300, useNativeDriver: true }),
-      ])
-    ).start();
+    function animDot(dot: Animated.Value, delay: number) {
+      return Animated.loop(
+        Animated.sequence([
+          Animated.delay(delay),
+          Animated.timing(dot, { toValue: 1, duration: 300, useNativeDriver: true }),
+          Animated.timing(dot, { toValue: 0.3, duration: 300, useNativeDriver: true }),
+        ])
+      );
+    }
+    Animated.parallel([
+      animDot(dot1, 0),
+      animDot(dot2, 200),
+      animDot(dot3, 400),
+    ]).start();
   }, []);
 
   return (
-    <View style={styles.phaseContainer}>
-      <Animated.Text style={[styles.waitText, { opacity: fadeAnim }]}>
-        WAIT...
-      </Animated.Text>
-      <Text style={styles.instructionSubText}>Don't tap yet!</Text>
+    <View style={styles.waitDots}>
+      {[dot1, dot2, dot3].map((d, i) => (
+        <Animated.View key={i} style={[styles.waitDot, { opacity: d }]} />
+      ))}
     </View>
   );
 }
 
-function ActivePhase({ color }: { color: string }) {
-  const scaleAnim = useRef(new Animated.Value(0.8)).current;
-  useEffect(() => {
-    Animated.spring(scaleAnim, {
-      toValue: 1,
-      friction: 3,
-      tension: 200,
-      useNativeDriver: true,
-    }).start();
-  }, []);
-
-  return (
-    <Animated.View style={[styles.phaseContainer, { transform: [{ scale: scaleAnim }] }]}>
-      <Text style={styles.tapNowText}>TAP NOW!</Text>
-    </Animated.View>
-  );
-}
-
-function EarlyPhase({
+function EarlyCard({
   attemptsLeft,
   onRetry,
   onShowAd,
@@ -356,181 +411,162 @@ function EarlyPhase({
   onRetry: () => void;
   onShowAd: () => void;
 }) {
-  const shakeAnim = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.sequence([
-      Animated.timing(shakeAnim, { toValue: 10, duration: 60, useNativeDriver: true }),
-      Animated.timing(shakeAnim, { toValue: -10, duration: 60, useNativeDriver: true }),
-      Animated.timing(shakeAnim, { toValue: 8, duration: 60, useNativeDriver: true }),
-      Animated.timing(shakeAnim, { toValue: -8, duration: 60, useNativeDriver: true }),
-      Animated.timing(shakeAnim, { toValue: 0, duration: 60, useNativeDriver: true }),
-    ]).start();
-  }, []);
-
   return (
-    <Animated.View
-      style={[styles.phaseContainer, { transform: [{ translateX: shakeAnim }] }]}
-    >
-      <Ionicons name="close-circle" size={64} color="rgba(255,255,255,0.9)" />
-      <Text style={styles.earlyTitle}>Too Early!</Text>
-      <Text style={styles.earlySubtitle}>You tapped before the color changed</Text>
-      <Text style={styles.attemptsText}>
-        {attemptsLeft > 0 ? `${attemptsLeft} attempt${attemptsLeft !== 1 ? "s" : ""} remaining` : "No attempts left"}
+    <View style={styles.earlyCard}>
+      <View style={styles.earlyHeader}>
+        <Ionicons name="warning" size={20} color={COLORS.red} />
+        <Text style={styles.earlyTitle}>Too Early!</Text>
+      </View>
+      <Text style={styles.earlySubtitle}>
+        {attemptsLeft > 0
+          ? `${attemptsLeft} attempt${attemptsLeft !== 1 ? "s" : ""} left`
+          : "No attempts left — watch an ad to continue"}
       </Text>
-
-      <View style={styles.earlyButtons}>
+      <View style={styles.earlyBtns}>
         {attemptsLeft > 0 ? (
           <Pressable
-            style={({ pressed }) => [styles.earlyBtn, { opacity: pressed ? 0.8 : 1 }]}
+            style={({ pressed }) => [styles.earlyBtn, styles.earlyBtnRetry, { opacity: pressed ? 0.8 : 1 }]}
             onPress={onRetry}
           >
-            <Ionicons name="refresh" size={18} color={COLORS.red} />
+            <Ionicons name="refresh" size={14} color={COLORS.red} />
             <Text style={[styles.earlyBtnText, { color: COLORS.red }]}>Try Again</Text>
           </Pressable>
         ) : (
           <>
             <Pressable
-              style={({ pressed }) => [styles.earlyBtnLarge, { opacity: pressed ? 0.8 : 1 }]}
+              style={({ pressed }) => [styles.earlyBtn, styles.earlyBtnAd, { opacity: pressed ? 0.8 : 1 }]}
               onPress={onShowAd}
             >
-              <Ionicons name="play-circle" size={20} color="rgba(255,255,255,0.9)" />
-              <Text style={styles.earlyBtnLargeText}>Watch Ad to Continue</Text>
+              <Ionicons name="play-circle" size={14} color={COLORS.bg} />
+              <Text style={[styles.earlyBtnText, { color: COLORS.bg }]}>Watch Ad</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.earlyBtnSmall, { opacity: pressed ? 0.8 : 1 }]}
+              style={({ pressed }) => [styles.earlyBtn, styles.earlyBtnRetry, { opacity: pressed ? 0.8 : 1 }]}
               onPress={onRetry}
             >
-              <Text style={styles.earlyBtnSmallText}>Retry from scratch</Text>
+              <Text style={[styles.earlyBtnText, { color: COLORS.textSecondary }]}>Restart</Text>
             </Pressable>
           </>
         )}
       </View>
-    </Animated.View>
+    </View>
   );
 }
 
-function ResultPhase({
+function ResultCard({
   reactionTime,
   limit,
+  isPassed,
+  isTooSlow,
+  isWrongTile,
   levelId,
   tierColor,
-  anim,
   onRetry,
   onNextLevel,
   onMenu,
 }: {
   reactionTime: number;
   limit: number;
+  isPassed: boolean;
+  isTooSlow: boolean;
+  isWrongTile: boolean;
   levelId: number;
   tierColor: string;
-  anim: Animated.Value;
   onRetry: () => void;
   onNextLevel: () => void;
   onMenu: () => void;
 }) {
-  const isPassed = reactionTime <= limit;
-  const statusColor = isPassed ? COLORS.green : COLORS.red;
-
-  const scale = anim.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] });
-  const opacity = anim;
-
   function getRating(): string {
-    if (!isPassed) return "Too slow";
+    if (isWrongTile) return "Wrong Tile";
+    if (!isPassed) return "Too Slow";
     const ratio = reactionTime / limit;
-    if (ratio < 0.4) return "GODLIKE";
-    if (ratio < 0.55) return "Incredible";
-    if (ratio < 0.7) return "Excellent";
-    if (ratio < 0.85) return "Great";
+    if (ratio < 0.35) return "INHUMAN";
+    if (ratio < 0.5) return "Godlike";
+    if (ratio < 0.65) return "Incredible";
+    if (ratio < 0.8) return "Excellent";
     return "Passed";
   }
 
+  const statusColor = isPassed ? COLORS.green : COLORS.red;
+  const rating = getRating();
+
+  const barPercent = Math.min((reactionTime / limit) * 100, 100);
+
   return (
-    <Animated.View style={[styles.resultContainer, { opacity, transform: [{ scale }] }]}>
-      <Text style={[styles.resultRating, { color: isPassed ? COLORS.green : COLORS.red }]}>
-        {getRating()}
-      </Text>
-
-      <View style={styles.resultTimeBlock}>
-        <Text style={[styles.resultTime, { color: statusColor }]}>
-          {reactionTime}
-        </Text>
-        <Text style={styles.resultMs}>ms</Text>
+    <View style={styles.resultCardInner}>
+      <View style={styles.resultTop}>
+        <Text style={[styles.resultRating, { color: statusColor }]}>{rating}</Text>
+        <View style={styles.resultTimeRow}>
+          <Text style={[styles.resultTime, { color: statusColor }]}>{reactionTime}</Text>
+          <Text style={styles.resultMsLabel}>ms</Text>
+        </View>
+        {!isWrongTile && (
+          <Text style={styles.resultDiff}>
+            {isPassed
+              ? `${limit - reactionTime}ms under limit`
+              : `${reactionTime - limit}ms over limit`}
+          </Text>
+        )}
+        {isWrongTile && (
+          <Text style={styles.resultDiff}>Tapped the wrong tile</Text>
+        )}
       </View>
 
-      <Text style={styles.resultLimit}>
-        {isPassed ? `${limit - reactionTime}ms under limit` : `${reactionTime - limit}ms over limit`}
-      </Text>
-
-      <View style={styles.resultBar}>
-        <View style={styles.resultBarTrack}>
-          <View
-            style={[
-              styles.resultBarFill,
-              {
-                width: `${Math.min((reactionTime / limit) * 100, 100)}%`,
-                backgroundColor: statusColor,
-              },
-            ]}
-          />
-          <View style={[styles.resultBarLimit]} />
+      {!isWrongTile && (
+        <View style={styles.resultBarWrap}>
+          <View style={styles.resultBarTrack}>
+            <View style={[styles.resultBarFill, { width: `${barPercent}%`, backgroundColor: statusColor }]} />
+          </View>
+          <View style={styles.resultBarLabels}>
+            <Text style={styles.resultBarLabel}>0</Text>
+            <Text style={[styles.resultBarLabel, { color: statusColor }]}>{limit}ms</Text>
+          </View>
         </View>
-        <View style={styles.resultBarLabels}>
-          <Text style={styles.resultBarLabel}>0ms</Text>
-          <Text style={styles.resultBarLabel}>{limit}ms limit</Text>
-        </View>
-      </View>
+      )}
 
-      <View style={styles.resultButtons}>
-        {isPassed && levelId < 100 ? (
+      <View style={styles.resultBtns}>
+        {isPassed && levelId < 200 && (
           <Pressable
-            style={({ pressed }) => [
-              styles.resultBtn,
-              styles.resultBtnPrimary,
-              { opacity: pressed ? 0.85 : 1 },
-            ]}
+            style={({ pressed }) => [styles.resultBtn, { backgroundColor: tierColor, opacity: pressed ? 0.85 : 1 }]}
             onPress={onNextLevel}
           >
-            <Text style={styles.resultBtnPrimaryText}>Next Level</Text>
-            <Ionicons name="arrow-forward" size={18} color={COLORS.bg} />
+            <Text style={styles.resultBtnPrimaryText}>Next</Text>
+            <Ionicons name="arrow-forward" size={16} color={COLORS.bg} />
           </Pressable>
-        ) : null}
+        )}
         <Pressable
-          style={({ pressed }) => [
-            styles.resultBtn,
-            styles.resultBtnSecondary,
-            { opacity: pressed ? 0.7 : 1 },
-          ]}
+          style={({ pressed }) => [styles.resultBtn, styles.resultBtnSec, { opacity: pressed ? 0.7 : 1 }]}
           onPress={onRetry}
         >
-          <Ionicons name="refresh" size={16} color={COLORS.textPrimary} />
-          <Text style={styles.resultBtnSecondaryText}>Retry</Text>
+          <Ionicons name="refresh" size={15} color={COLORS.textPrimary} />
+          <Text style={styles.resultBtnSecText}>Retry</Text>
         </Pressable>
         <Pressable
-          style={({ pressed }) => [
-            styles.resultBtn,
-            styles.resultBtnSecondary,
-            { opacity: pressed ? 0.7 : 1 },
-          ]}
+          style={({ pressed }) => [styles.resultBtn, styles.resultBtnSec, { opacity: pressed ? 0.7 : 1 }]}
           onPress={onMenu}
         >
-          <Ionicons name="home" size={16} color={COLORS.textPrimary} />
-          <Text style={styles.resultBtnSecondaryText}>Menu</Text>
+          <Ionicons name="home-outline" size={15} color={COLORS.textPrimary} />
+          <Text style={styles.resultBtnSecText}>Menu</Text>
         </Pressable>
       </View>
-    </Animated.View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: COLORS.bg,
+    alignItems: "center",
   },
   topBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    width: "100%",
     paddingHorizontal: 16,
-    paddingBottom: 12,
+    paddingTop: 8,
+    paddingBottom: 4,
   },
   backBtn: {
     width: 40,
@@ -538,251 +574,283 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  levelBadge: {
+  levelInfo: {
     alignItems: "center",
+    gap: 2,
   },
-  levelTier: {
-    fontSize: 11,
+  tierLabel: {
+    fontSize: 10,
     fontFamily: "Outfit_700Bold",
-    letterSpacing: 2,
-    textTransform: "uppercase",
+    letterSpacing: 3,
   },
-  levelNum: {
-    fontSize: 16,
+  levelName: {
+    fontSize: 15,
     fontFamily: "Outfit_700Bold",
-    color: "rgba(255,255,255,0.9)",
+    color: COLORS.textPrimary,
   },
   limitBadge: {
-    backgroundColor: "rgba(255,255,255,0.1)",
+    backgroundColor: COLORS.bgCard,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
   limitText: {
-    fontSize: 12,
+    fontSize: 11,
     fontFamily: "Outfit_600SemiBold",
-    color: "rgba(255,255,255,0.7)",
+    color: COLORS.textSecondary,
   },
-  centerContent: {
+  timerArea: {
+    alignItems: "center",
+    marginTop: 16,
+    marginBottom: 8,
+    gap: 6,
+  },
+  timerPill: {
+    backgroundColor: COLORS.bgCard,
+    borderRadius: 14,
+    paddingHorizontal: 24,
+    paddingVertical: 10,
+    borderWidth: 2,
+    borderColor: COLORS.border,
+    minWidth: 120,
+    alignItems: "center",
+  },
+  timerText: {
+    fontSize: 28,
+    fontFamily: "Outfit_800ExtraBold",
+    color: COLORS.textPrimary,
+    letterSpacing: 3,
+    fontVariant: ["tabular-nums"],
+  },
+  bestTimeText: {
+    fontSize: 12,
+    color: COLORS.textMuted,
+    fontFamily: "Outfit_400Regular",
+  },
+  gridArea: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 24,
   },
-  attemptsRow: {
+  grid: {
+    width: GRID_W,
     flexDirection: "row",
-    justifyContent: "center",
-    gap: 10,
-    paddingTop: 8,
+    flexWrap: "wrap",
+    gap: TILE_GAP,
   },
-  attemptDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: COLORS.border,
-  },
-  phaseContainer: {
+  tile: {
+    width: "100%",
+    height: "100%",
+    backgroundColor: "#1C1C28",
+    borderRadius: 16,
     alignItems: "center",
-    gap: 16,
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "#2A2A3A",
   },
-  levelNameText: {
-    fontSize: 13,
-    fontFamily: "Outfit_700Bold",
-    letterSpacing: 3,
-    textTransform: "uppercase",
-  },
-  tapCircle: {
-    width: 140,
-    height: 140,
-    borderRadius: 70,
-    borderWidth: 2,
+  tileRing: {
+    width: "55%",
+    height: "55%",
     alignItems: "center",
     justifyContent: "center",
   },
-  instructionText: {
-    fontSize: 22,
-    fontFamily: "Outfit_700Bold",
-    color: "rgba(255,255,255,0.9)",
+  tileRingInner: {
+    width: "100%",
+    height: "100%",
+    borderRadius: 999,
+    borderWidth: 2.5,
   },
-  instructionSubText: {
-    fontSize: 14,
-    color: "rgba(255,255,255,0.4)",
+  statusArea: {
+    width: "100%",
+    paddingHorizontal: 20,
+    minHeight: 140,
+    justifyContent: "flex-start",
+    paddingTop: 12,
+  },
+  hintContainer: {
+    alignItems: "center",
+    gap: 8,
+    paddingTop: 12,
+  },
+  hintText: {
+    fontSize: 16,
+    color: COLORS.textMuted,
     fontFamily: "Outfit_400Regular",
-    textAlign: "center",
   },
-  countdownBig: {
-    fontSize: 120,
-    fontFamily: "Outfit_800ExtraBold",
-    color: COLORS.textPrimary,
-    lineHeight: 130,
-  },
-  waitText: {
-    fontSize: 48,
-    fontFamily: "Outfit_800ExtraBold",
-    color: "rgba(255,255,255,0.9)",
-    letterSpacing: 4,
-  },
-  tapNowText: {
-    fontSize: 56,
-    fontFamily: "Outfit_800ExtraBold",
-    color: COLORS.bg,
-    letterSpacing: 2,
-    textShadowColor: "rgba(0,0,0,0.3)",
-    textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 8,
-  },
-  earlyTitle: {
-    fontSize: 36,
-    fontFamily: "Outfit_800ExtraBold",
-    color: "rgba(255,255,255,0.95)",
-  },
-  earlySubtitle: {
-    fontSize: 15,
-    color: "rgba(255,255,255,0.6)",
-    fontFamily: "Outfit_400Regular",
-    textAlign: "center",
-  },
-  attemptsText: {
-    fontSize: 13,
-    color: "rgba(255,255,255,0.5)",
+  hintTextWait: {
+    fontSize: 16,
+    color: COLORS.textSecondary,
     fontFamily: "Outfit_600SemiBold",
   },
-  earlyButtons: {
-    gap: 12,
-    width: "100%",
+  tapNowHint: {
+    fontSize: 28,
+    fontFamily: "Outfit_800ExtraBold",
+    letterSpacing: 3,
+  },
+  waitDots: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  waitDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.textSecondary,
+  },
+  attemptDots: {
+    flexDirection: "row",
+    gap: 10,
+    paddingBottom: 8,
+  },
+  dot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.border,
+  },
+  earlyCard: {
+    backgroundColor: COLORS.bgCard,
+    borderRadius: 18,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.red + "44",
+    gap: 10,
     alignItems: "center",
-    marginTop: 8,
+  },
+  earlyHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  earlyTitle: {
+    fontSize: 18,
+    fontFamily: "Outfit_700Bold",
+    color: COLORS.red,
+  },
+  earlySubtitle: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    fontFamily: "Outfit_400Regular",
+    textAlign: "center",
+  },
+  earlyBtns: {
+    flexDirection: "row",
+    gap: 10,
+    width: "100%",
   },
   earlyBtn: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    paddingVertical: 14,
-    paddingHorizontal: 32,
-    backgroundColor: "rgba(255,255,255,0.15)",
-    borderRadius: 16,
+    justifyContent: "center",
+    paddingVertical: 10,
+    borderRadius: 12,
+    gap: 6,
+  },
+  earlyBtnRetry: {
+    backgroundColor: COLORS.bgElevated,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  earlyBtnAd: {
+    backgroundColor: COLORS.accent,
   },
   earlyBtnText: {
-    fontSize: 16,
-    fontFamily: "Outfit_700Bold",
+    fontSize: 14,
+    fontFamily: "Outfit_600SemiBold",
   },
-  earlyBtnLarge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingVertical: 16,
-    paddingHorizontal: 32,
-    backgroundColor: "rgba(255,255,255,0.2)",
-    borderRadius: 16,
+  resultCard: {
     width: "100%",
-    justifyContent: "center",
   },
-  earlyBtnLargeText: {
-    fontSize: 16,
-    fontFamily: "Outfit_700Bold",
-    color: "rgba(255,255,255,0.9)",
-  },
-  earlyBtnSmall: {
-    paddingVertical: 8,
-  },
-  earlyBtnSmallText: {
-    fontSize: 13,
-    color: "rgba(255,255,255,0.4)",
-    fontFamily: "Outfit_400Regular",
-  },
-  resultContainer: {
-    alignItems: "center",
+  resultCardInner: {
+    backgroundColor: COLORS.bgCard,
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
     gap: 12,
-    width: "100%",
+  },
+  resultTop: {
+    alignItems: "center",
+    gap: 4,
   },
   resultRating: {
-    fontSize: 16,
+    fontSize: 13,
     fontFamily: "Outfit_700Bold",
-    letterSpacing: 3,
+    letterSpacing: 2,
     textTransform: "uppercase",
   },
-  resultTimeBlock: {
+  resultTimeRow: {
     flexDirection: "row",
     alignItems: "flex-end",
     gap: 4,
   },
   resultTime: {
-    fontSize: 72,
+    fontSize: 52,
     fontFamily: "Outfit_800ExtraBold",
-    lineHeight: 80,
+    lineHeight: 58,
   },
-  resultMs: {
-    fontSize: 24,
+  resultMsLabel: {
+    fontSize: 18,
     fontFamily: "Outfit_700Bold",
-    color: "rgba(255,255,255,0.6)",
-    marginBottom: 8,
+    color: COLORS.textSecondary,
+    marginBottom: 6,
   },
-  resultLimit: {
-    fontSize: 14,
-    color: "rgba(255,255,255,0.5)",
+  resultDiff: {
+    fontSize: 12,
+    color: COLORS.textMuted,
     fontFamily: "Outfit_400Regular",
   },
-  resultBar: {
-    width: "100%",
-    gap: 6,
-    marginTop: 4,
+  resultBarWrap: {
+    gap: 4,
   },
   resultBarTrack: {
-    height: 8,
-    backgroundColor: "rgba(255,255,255,0.1)",
-    borderRadius: 4,
+    height: 6,
+    backgroundColor: COLORS.bgElevated,
+    borderRadius: 3,
     overflow: "hidden",
-    position: "relative",
   },
   resultBarFill: {
     height: "100%",
-    borderRadius: 4,
-  },
-  resultBarLimit: {
-    position: "absolute",
-    right: 0,
-    top: -2,
-    width: 2,
-    height: 12,
-    backgroundColor: "rgba(255,255,255,0.4)",
-    borderRadius: 1,
+    borderRadius: 3,
   },
   resultBarLabels: {
     flexDirection: "row",
     justifyContent: "space-between",
   },
   resultBarLabel: {
-    fontSize: 11,
-    color: "rgba(255,255,255,0.35)",
+    fontSize: 10,
+    color: COLORS.textMuted,
     fontFamily: "Outfit_400Regular",
   },
-  resultButtons: {
-    width: "100%",
-    gap: 10,
-    marginTop: 12,
+  resultBtns: {
+    flexDirection: "row",
+    gap: 8,
   },
   resultBtn: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 16,
-    borderRadius: 16,
-    gap: 8,
-  },
-  resultBtnPrimary: {
-    backgroundColor: "rgba(255,255,255,0.2)",
+    paddingVertical: 13,
+    borderRadius: 14,
+    gap: 6,
   },
   resultBtnPrimaryText: {
-    fontSize: 17,
+    fontSize: 15,
     fontFamily: "Outfit_700Bold",
     color: COLORS.bg,
   },
-  resultBtnSecondary: {
-    backgroundColor: "rgba(255,255,255,0.1)",
+  resultBtnSec: {
+    backgroundColor: COLORS.bgElevated,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
-  resultBtnSecondaryText: {
-    fontSize: 15,
+  resultBtnSecText: {
+    fontSize: 14,
     fontFamily: "Outfit_600SemiBold",
-    color: "rgba(255,255,255,0.8)",
+    color: COLORS.textPrimary,
   },
 });

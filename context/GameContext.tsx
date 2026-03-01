@@ -108,7 +108,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
     const completed = Object.values(levelProgress).filter((p) => p.completed);
     if (completed.length === 0) return 1;
     const max = Math.max(...completed.map((p) => p.level));
-    return Math.min(max + 1, 100);
+    return Math.min(max + 1, 200);
   }, [levelProgress]);
 
   const bestOverall = useMemo(() => {

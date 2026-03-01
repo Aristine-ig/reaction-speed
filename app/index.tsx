@@ -129,7 +129,7 @@ export default function HomeScreen() {
         <Text style={styles.levelInfoText}>
           {highestUnlockedLevel > 1
             ? `${highestUnlockedLevel - 1} levels completed`
-            : "100 levels from Rookie to Legend"}
+            : "200 levels from Rookie to Legend"}
         </Text>
       </View>
     </View>

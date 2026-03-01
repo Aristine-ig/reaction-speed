@@ -16,9 +16,19 @@ import COLORS from "@/constants/colors";
 import { useGame } from "@/context/GameContext";
 import { TIER_COLORS_MAP } from "@/constants/levels";
 
+const AVATAR_PALETTE = [
+  "#FF6EB4", "#00E5FF", "#00FF88", "#FFD600",
+  "#FF8C00", "#B44FFF", "#FF3366", "#7CFC00",
+];
+function getAvatarColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
+}
+
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
-  const { bestOverall, totalGamesPlayed, highestUnlockedLevel } = useGame();
+  const { bestOverall, totalGamesPlayed, highestUnlockedLevel, playerName, playerTag } = useGame();
 
   const glowAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0.9)).current;
@@ -63,8 +73,26 @@ export default function HomeScreen() {
       />
 
       <View style={styles.header}>
-        <Text style={styles.appName}>REACTION</Text>
-        <Text style={styles.appNameX}>X</Text>
+        <View style={styles.headerLeft}>
+          <Text style={styles.appName}>REACTION</Text>
+          <Text style={styles.appNameX}>X</Text>
+        </View>
+        {playerName ? (
+          <Pressable
+            style={({ pressed }) => [styles.playerChip, { opacity: pressed ? 0.7 : 1 }]}
+            onPress={handleLeaderboard}
+          >
+            <View style={[styles.chipAvatar, { backgroundColor: getAvatarColor(playerName) + "33", borderColor: getAvatarColor(playerName) }]}>
+              <Text style={[styles.chipInitial, { color: getAvatarColor(playerName) }]}>
+                {playerName[0].toUpperCase()}
+              </Text>
+            </View>
+            <View>
+              <Text style={styles.chipName}>{playerName}</Text>
+              <Text style={styles.chipTag}>#{playerTag}</Text>
+            </View>
+          </Pressable>
+        ) : null}
       </View>
 
       <View style={styles.heroContainer}>
@@ -154,21 +182,60 @@ const styles = StyleSheet.create({
   },
   header: {
     flexDirection: "row",
-    alignItems: "flex-end",
+    alignItems: "center",
+    justifyContent: "space-between",
+    width: "100%",
     marginTop: 16,
     marginBottom: 8,
   },
+  headerLeft: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+  },
   appName: {
-    fontSize: 40,
+    fontSize: 36,
     fontFamily: "Outfit_800ExtraBold",
     color: COLORS.textPrimary,
-    letterSpacing: 8,
+    letterSpacing: 6,
   },
   appNameX: {
-    fontSize: 40,
+    fontSize: 36,
     fontFamily: "Outfit_800ExtraBold",
     color: COLORS.accent,
     letterSpacing: 0,
+  },
+  playerChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: COLORS.bgCard,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  chipAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  chipInitial: {
+    fontSize: 12,
+    fontFamily: "Outfit_700Bold",
+  },
+  chipName: {
+    fontSize: 12,
+    fontFamily: "Outfit_700Bold",
+    color: COLORS.textPrimary,
+  },
+  chipTag: {
+    fontSize: 10,
+    color: COLORS.textMuted,
+    fontFamily: "Outfit_400Regular",
   },
   heroContainer: {
     alignItems: "center",
